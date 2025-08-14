@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Kym VB Collector</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #111; touch-action: none; }
+    #gameCanvas { display: block; width: 100vw; height: 100vh; background: #1b1b1b; }
+    .hud { position: fixed; left: 12px; top: 10px; color: #fff; font: 16px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; text-shadow: 0 1px 2px rgba(0,0,0,.5); user-select: none; pointer-events: none; }
+    .centerMsg { position: fixed; inset: 0; display: grid; place-items: center; font: 24px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #fff; text-shadow: 0 2px 6px rgba(0,0,0,.6); pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+  <div class="hud" id="hud"></div>
+  <div class="centerMsg" id="centerMsg" style="opacity:0"></div>
+
+  <script>
+    // ===== Canvas & DPI =====
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    function resize(){
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // ===== Assets =====
+    const kymImg = new Image(); kymImg.src = './Subject.png';
+    const vbImg  = new Image(); vbImg.src  = './VB-Bottles-750mL__00221.webp';
+
+    // ===== State =====
+    const state = {
+      kym: { x: 160, y: 120, w: 72, h: 72, speed: 5 },
+      vbs: [],
+      waters: [],
+      score: 0,
+      drunk: 0, // 0..2
+      lastReset: 0
+    };
+
+    // ===== Spawners =====
+    function spawnVB(){
+      state.vbs.push({ x: Math.random() * (canvas.clientWidth - 40), y: Math.random() * (canvas.clientHeight - 90), w: 40, h: 90 });
+    }
+    function spawnWater(){
+      state.waters.push({
+        x: Math.random() * (canvas.clientWidth - 54),
+        y: Math.random() * (canvas.clientHeight - 54),
+        w: 54, h: 54,
+        r: 26,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+    function aabb(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+    // ===== Controls: Keyboard + Virtual Joystick =====
+    const keys = {};
+    document.addEventListener('keydown', e => keys[e.key] = true);
+    document.addEventListener('keyup',   e => keys[e.key] = false);
+
+    const joy = { active:false, id:null, cx:110, cy:canvas.clientHeight-110, r:60, dx:0, dy:0 };
+    function joyVector(){ if (!joy.active) return {x:0,y:0}; const len = Math.hypot(joy.dx, joy.dy) || 1; return { x: joy.dx/len, y: joy.dy/len }; }
+    function setJoyCentre(){ joy.cx = 110; joy.cy = canvas.clientHeight - 110; }
+    window.addEventListener('resize', setJoyCentre); setJoyCentre();
+    function handlePointerStart(e){ const p = getPoint(e); const inside = (p.x-joy.cx)**2 + (p.y-joy.cy)**2 <= (joy.r*1.6)**2; if (inside){ joy.active = true; joy.id = p.id; updateJoy(p); } }
+    function handlePointerMove(e){ if (!joy.active) return; const p = getPoint(e, joy.id); if (!p) return; updateJoy(p); }
+    function handlePointerEnd(e){ const p = getPoint(e, joy.id); if (p || e.changedTouches===undefined){ joy.active=false; joy.id=null; joy.dx=joy.dy=0; } }
+    function getPoint(e, id){ if (e.touches){ for (const t of e.touches){ if (id==null || t.identifier===id) return {x:t.clientX, y:t.clientY, id:t.identifier}; } for (const t of (e.changedTouches||[])){ if (id==null || t.identifier===id) return {x:t.clientX, y:t.clientY, id:t.identifier}; } return null; } else { return {x:e.clientX, y:e.clientY, id:null}; } }
+    function updateJoy(p){ const dx = p.x - joy.cx; const dy = p.y - joy.cy; const m = Math.hypot(dx,dy); const max = joy.r; const clamp = m>max ? max/m : 1; joy.dx = dx*clamp; joy.dy = dy*clamp; }
+    canvas.addEventListener('pointerdown', handlePointerStart);
+    canvas.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerEnd);
+    canvas.addEventListener('touchstart', handlePointerStart, {passive:false});
+    canvas.addEventListener('touchmove', handlePointerMove, {passive:false});
+    window.addEventListener('touchend', handlePointerEnd);
+
+    function moveKym(){
+      let vx = 0, vy = 0;
+      if (keys['ArrowUp']||keys['w']) vy -= 1;
+      if (keys['ArrowDown']||keys['s']) vy += 1;
+      if (keys['ArrowLeft']||keys['a']) vx -= 1;
+      if (keys['ArrowRight']||keys['d']) vx += 1;
+      const j = joyVector(); vx += j.x; vy += j.y;
+      if (vx||vy){ const len = Math.hypot(vx,vy); vx/=len; vy/=len; const slow = 1 - Math.min(state.drunk, 0.6); state.kym.x += vx * state.kym.speed * slow; state.kym.y += vy * state.kym.speed * slow; }
+      const W = canvas.clientWidth, H = canvas.clientHeight;
+      state.kym.x = Math.max(0, Math.min(W - state.kym.w, state.kym.x));
+      state.kym.y = Math.max(0, Math.min(H - state.kym.h, state.kym.y));
+    }
+
+    // ===== Reset & Messaging =====
+    const centerMsg = document.getElementById('centerMsg');
+    function showMessage(text, ms=1200){
+      centerMsg.textContent = text; centerMsg.style.transition = 'opacity 200ms'; centerMsg.style.opacity = 1;
+      const t = Date.now(); state.lastReset = t;
+      setTimeout(()=>{ if (state.lastReset===t){ centerMsg.style.opacity = 0; } }, ms);
+    }
+    function resetGame(){
+      const W = canvas.clientWidth, H = canvas.clientHeight;
+      state.score = 0; state.drunk = 0; state.vbs = []; state.waters = [];
+      state.kym.x = Math.max(0, Math.min(W - state.kym.w, W/2 - state.kym.w/2));
+      state.kym.y = Math.max(0, Math.min(H - state.kym.h, H/2 - state.kym.h/2));
+      for (let i=0;i<2;i++){ spawnVB(); spawnWater(); }
+      showMessage('Water hit. Game reset.');
+    }
+
+    // ===== Update / Draw =====
+    function update(){
+      moveKym();
+      if (state.drunk>0.4){ state.kym.x += Math.sin(Date.now()/120) * state.drunk * 0.5; state.kym.y += Math.cos(Date.now()/150) * state.drunk * 0.5; }
+      // VB collisions
+      for (let i=state.vbs.length-1;i>=0;i--){
+        if (aabb(state.kym, state.vbs[i])){ state.score++; state.drunk=Math.min(2, state.drunk+0.12); state.vbs.splice(i,1); spawnVB(); if (Math.random()<0.8) spawnWater(); }
+      }
+      // Water collisions -> reset
+      for (let i=state.waters.length-1;i>=0;i--){ if (aabb(state.kym, state.waters[i])){ resetGame(); return; } }
+      // Animate water ripples
+      for (const w of state.waters){ w.phase += 0.08; }
+    }
+
+    const hud = document.getElementById('hud');
+    function draw(){
+      ctx.save();
+      // Drunk effects (capped for mobile performance)
+      if (state.drunk>0){
+        const spin = Math.sin(Date.now()/500) * Math.min(0.04, state.drunk*0.05);
+        const zoom = 1 + Math.sin(Date.now()/700) * Math.min(0.02, state.drunk*0.02);
+        ctx.translate(canvas.clientWidth/2, canvas.clientHeight/2);
+        ctx.rotate(spin); ctx.scale(zoom, zoom); ctx.translate(-canvas.clientWidth/2, -canvas.clientHeight/2);
+        ctx.filter = `blur(${Math.min(1.6, state.drunk*1.6).toFixed(2)}px)`;
+      } else { ctx.filter = 'none'; }
+
+      // Background
+      ctx.fillStyle = '#171717'; ctx.fillRect(0,0,canvas.clientWidth,canvas.clientHeight);
+
+      // Kym
+      if (kymImg.complete && kymImg.naturalWidth) ctx.drawImage(kymImg, state.kym.x, state.kym.y, state.kym.w, state.kym.h);
+      else { ctx.fillStyle='#ffd28c'; ctx.fillRect(state.kym.x,state.kym.y,state.kym.w,state.kym.h); }
+
+      // VB bottles
+      for (const b of state.vbs){ if (vbImg.complete && vbImg.naturalWidth) ctx.drawImage(vbImg, b.x, b.y, b.w, b.h); else { ctx.fillStyle='#4CAF50'; ctx.fillRect(b.x,b.y,b.w,b.h); } }
+
+      // Water (animated ripples)
+      for (const w of state.waters){
+        const cx = w.x + w.w/2, cy = w.y + w.h/2;
+        const r = w.r + Math.sin(w.phase)*2.5;
+        const grad = ctx.createRadialGradient(cx, cy, Math.max(1, r*0.2), cx, cy, r);
+        grad.addColorStop(0, 'rgba(120, 195, 255, 0.85)');
+        grad.addColorStop(0.6, 'rgba(80, 160, 235, 0.75)');
+        grad.addColorStop(1, 'rgba(40, 120, 210, 0.65)');
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(cx + Math.cos(w.phase)*r*0.25, cy + Math.sin(w.phase)*r*0.22, r*0.65, 0, Math.PI*2);
+        ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+      }
+
+      ctx.restore();
+
+      // HUD
+      hud.textContent = `Score: ${state.score}   Sobriety: ${(Math.max(0, 2 - state.drunk)*50|0)}%`;
+
+      // Virtual joystick visual
+      const g = ctx; g.save(); g.filter='none';
+      g.beginPath(); g.arc(joy.cx, joy.cy, joy.r*1.05, 0, Math.PI*2); g.strokeStyle='rgba(255,255,255,.25)'; g.lineWidth=3; g.stroke();
+      g.beginPath(); g.arc(joy.cx + joy.dx, joy.cy + joy.dy, 22, 0, Math.PI*2); g.fillStyle='rgba(255,255,255,.35)'; g.fill();
+      g.restore();
+    }
+
+    function loop(){ update(); draw(); requestAnimationFrame(loop); }
+
+    // Start
+    resetGame();
+    loop();
+  </script>
+</body>
+</html>
